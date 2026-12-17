@@ -1,0 +1,12 @@
+[package]
+name = "aster-hello"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+aster = { package = "aster-rpc", version = "=0.3.2575" }
+aster-sys = "=9.38.2575"
+fory-core = "=1.7.8"
+fory-derive = "=1.7.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

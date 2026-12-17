@@ -1,0 +1,232 @@
+/**
+ * dispatch-server.ts -- the event loop under JS services on
+ * `aster::rpc::Server` through the native `DispatchServer`
+ * (261003_dynamic-dispatch-design.md §4.3).
+ *
+ * Rust routes every call (gates, sessions, deadlines, frame limits) and hands
+ * JS one event per call; JS answers by `callId`. This module drives the
+ * event-delivery variants measured in T4.0
+ * (`_internal/docs/aster-rpc/bindings/261004_t4-dispatch-benchmark.md`):
+ *
+ * | delivery | how events arrive |
+ * |---|---|
+ * | `tsfn-batched` (default) | Events enter a bounded ring; one threadsafe-function notification drains the ready batch |
+ * | `tsfn` | Compatibility alias for the same bounded, coalesced TSFN delivery |
+ * | `ring` / `ring-await` | SPSC ring; JS loops on `await nextBatch()` |
+ * | `ring-poll` | SPSC ring; sync `pollBatch()` from `setImmediate`, parking on `nextBatch()` when empty |
+ *
+ * `dispatch.ts` builds the handler table, `CallContext` and interceptors on
+ * top of it; `RpcServer` / `AsterServer` use that.
+ */
+import { loadNative } from './native.js';
+import { nativeOutbox } from './audit-outbox.js';
+/** The default delivery (T4.0 decision). */
+export const DEFAULT_DISPATCH_DELIVERY = 'tsfn-batched';
+export const DISPATCH_DELIVERIES = [
+    'tsfn',
+    'tsfn-batched',
+    'ring-await',
+    'ring-poll',
+];
+/** `DispatchEvent.kind` values. */
+export const DispatchEventKind = {
+    Call: 1,
+    Cancelled: 2,
+    ResponseWritable: 3,
+    ResponseClosed: 4,
+    SessionClosed: 5,
+    ConnectionClosed: 6,
+    /** A connection on a non-RPC ALPN no Rust handler claimed (`alpn`); take it with `takeConnection(connectionId)`. */
+    NonRpc: 7,
+};
+/** `DispatchEvent.reason` for `Cancelled`. */
+export const CancelReason = {
+    Peer: 1,
+    Deadline: 2,
+    InvalidRequest: 3,
+};
+/** `DispatchEvent.flags` bits. */
+export const DispatchFlags = {
+    FirstIsEnd: 1,
+    NewSession: 2,
+    IrohAuthenticated: 4,
+    /** The event carries `metadata`. */
+    HasMetadata: 0x100,
+    /** The event carries `attributes`. */
+    HasAttributes: 0x200,
+    /** An authenticator resolved a principal other than the transport peer (`transportPeer` is set). */
+    HasPrincipal: 0x1000,
+    /** A gateway forwarded the call on behalf of a user (`onBehalfOf` is set). */
+    OnBehalfOf: 0x2000,
+};
+/** Results of the native `respond` / `send` / `finish` (`> 0` = queue full, bytes needed). */
+export const SubmitResult = {
+    Ok: 0,
+    Closed: -1,
+    NotFound: -2,
+    TooLarge: -3,
+    Invalid: -4,
+};
+/** A running prototype dispatch server: the native server plus its event loop. */
+export class DispatchLoop {
+    native;
+    delivery;
+    closed = false;
+    constructor(native, delivery) {
+        this.native = native;
+        this.delivery = delivery;
+    }
+    /** The server's `aster1…` ticket (own-node servers only; `''` when serving on a caller's node). */
+    get address() {
+        return this.native.address;
+    }
+    static async start(opts) {
+        const native = loadNative();
+        const delivery = opts.delivery === 'ring' ? 'ring-await' : (opts.delivery ?? DEFAULT_DISPATCH_DELIVERY);
+        const batchMax = opts.batchMax ?? 256;
+        const json = opts.services.map((s) => JSON.stringify(s));
+        let loop;
+        // `handle` closes over `loop` so the TSFN callback, created before the
+        // native server exists, can reach it once `start` resolves. A peer that
+        // already knows the node (`serve`, or a persistent identity) can call
+        // before then: hold those events until `loop` exists.
+        let early = [];
+        const handle = (events) => {
+            if (!loop) {
+                for (let i = 0; i < events.length; i++)
+                    early.push(events[i]);
+                return;
+            }
+            const srv = loop.native;
+            for (let i = 0; i < events.length; i++) {
+                const ev = events[i];
+                if (ev.kind === DispatchEventKind.Call) {
+                    try {
+                        opts.onCall(ev, srv);
+                    }
+                    catch {
+                        srv.abandon(ev.callId);
+                    }
+                }
+                else if (opts.onEvent) {
+                    try {
+                        opts.onEvent(ev, srv);
+                    }
+                    catch {
+                        /* ignore */
+                    }
+                }
+            }
+        };
+        const common = {
+            builtinNodeInfo: opts.builtinNodeInfo ?? true,
+            builtinTopology: opts.builtinTopology,
+            topologyRequiresJson: opts.topologyRequires == null ? undefined : JSON.stringify(opts.topologyRequires),
+            maxSessionsPerConnection: opts.maxSessionsPerConnection,
+            handlerTimeoutMs: opts.handlerTimeoutMs,
+            responseBufferBytes: opts.responseBufferBytes,
+            ringCapacity: opts.ringCapacity,
+            maxForeignInflight: opts.maxForeignInflight,
+            acceptOnBehalfOf: opts.acceptOnBehalfOf,
+            exposeAlpn: opts.expose?.alpn,
+        };
+        const tsfn = delivery === 'tsfn' || delivery === 'tsfn-batched';
+        const nativeOpts = { ...common, delivery: tsfn ? delivery : 'ring' };
+        const onEvents = tsfn ? handle : undefined;
+        const expose = opts.expose?.registry.native;
+        const srv = opts.node
+            ? await native.DispatchServer.serve(opts.node, json, nativeOpts, onEvents, opts.gateAttributes, expose)
+            : await native.DispatchServer.start(opts.config, json, nativeOpts, onEvents, nativeOutbox(opts.auditOutbox), expose);
+        loop = new DispatchLoop(srv, delivery);
+        const held = early;
+        early = [];
+        if (held.length)
+            handle(held);
+        if (delivery === 'ring-await')
+            loop.runAwait(handle, batchMax);
+        else if (delivery === 'ring-poll')
+            loop.runPoll(handle, batchMax);
+        return loop;
+    }
+    /** R1: one awaited pull per batch. */
+    runAwait(handle, max) {
+        const srv = this.native;
+        void (async () => {
+            while (!this.closed) {
+                const batch = await srv.nextBatch(max);
+                if (batch.length === 0) {
+                    if (this.closed)
+                        break;
+                    continue;
+                }
+                handle(batch);
+            }
+        })();
+    }
+    /** R2: sync polls from `setImmediate` while there is work; park on R1 when empty. */
+    runPoll(handle, max) {
+        const srv = this.native;
+        const poll = () => {
+            if (this.closed)
+                return;
+            const batch = srv.pollBatch(max);
+            if (batch.length === 0) {
+                park();
+                return;
+            }
+            handle(batch);
+            setImmediate(poll);
+        };
+        const park = () => {
+            srv.nextBatch(max).then((batch) => {
+                if (this.closed)
+                    return;
+                if (batch.length)
+                    handle(batch);
+                setImmediate(poll);
+            });
+        };
+        park();
+    }
+    async close() {
+        if (this.closed)
+            return;
+        this.closed = true;
+        await this.native.close();
+    }
+}
+/**
+ * Submit with backpressure: retry `op` after `waitWritable` while it reports
+ * a full queue. Resolves the final result (`0` sent, `< 0` an error).
+ */
+export async function submitWithBackpressure(srv, callId, op) {
+    let r = op();
+    while (r > 0) {
+        if (!(await srv.waitWritable(callId, r)))
+            return SubmitResult.Closed;
+        r = op();
+    }
+    return r;
+}
+/** `respond`, waiting for capacity when the response queue is full. */
+export function respondCall(srv, callId, payload, code, message) {
+    const r = srv.respond(callId, payload, code, message);
+    if (r <= 0)
+        return r;
+    return submitWithBackpressure(srv, callId, () => srv.respond(callId, payload, code, message));
+}
+/** One stream frame, waiting for capacity when the response queue is full. */
+export function sendFrame(srv, callId, payload) {
+    const r = srv.send(callId, payload);
+    if (r <= 0)
+        return r;
+    return submitWithBackpressure(srv, callId, () => srv.send(callId, payload));
+}
+/** The trailer, waiting for capacity when the response queue is full. */
+export function finishCall(srv, callId, code, message) {
+    const r = srv.finish(callId, code, message);
+    if (r <= 0)
+        return r;
+    return submitWithBackpressure(srv, callId, () => srv.finish(callId, code, message));
+}
+//# sourceMappingURL=dispatch-server.js.map

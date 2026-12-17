@@ -1,0 +1,79 @@
+{
+  "name": "@aster-rpc/aster",
+  "version": "0.3.2575",
+  "description": "Aster RPC framework for TypeScript \u2014 P2P services with type safety, streaming, and trust",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "aster-gen": "./dist/cli/gen.js"
+  },
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    },
+    "./native": {
+      "import": "./dist/native.js",
+      "types": "./dist/native.d.ts"
+    },
+    "./vite-plugin": {
+      "import": "./dist/plugins/vite.js",
+      "types": "./dist/plugins/vite.d.ts"
+    },
+    "./webpack-plugin": {
+      "import": "./dist/plugins/webpack.js",
+      "types": "./dist/plugins/webpack.d.ts"
+    },
+    "./gen": {
+      "import": "./dist/cli/gen.js",
+      "types": "./dist/cli/gen.d.ts"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@apache-fory/core": "1.7.7",
+    "@aster-rpc/transport": "0.3.2575"
+  },
+  "peerDependencies": {
+    "typescript": "^5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^25.5.2",
+    "typedoc": "^0.28.18",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/GetAster/aster-rpc",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GetAster/aster-rpc.git",
+    "directory": "bindings/typescript/packages/aster"
+  },
+  "bugs": {
+    "url": "https://github.com/GetAster/aster-rpc/issues"
+  },
+  "keywords": [
+    "iroh",
+    "p2p",
+    "rpc",
+    "quic",
+    "aster",
+    "streaming",
+    "framework"
+  ]
+}

@@ -1,0 +1,111 @@
+/**
+ * Registry client — service discovery via Iroh docs + blobs.
+ *
+ * Reads contract manifests from the registry document (joined via
+ * the registry namespace from admission), discovers available services,
+ * and downloads contract collections from the blob store.
+ */
+import { manifestFromJson } from '../contract/manifest.js';
+/**
+ * Registry client — discovers services from the registry document.
+ *
+ * Usage:
+ * 1. Join the registry doc using the namespace ID from admission
+ * 2. Read contract entries
+ * 3. Download manifests from blob collections
+ */
+export class RegistryClient {
+    manifests = new Map();
+    leases = new Map();
+    /** Register a discovered manifest. */
+    addManifest(manifest) {
+        const key = `${manifest.service}/v${manifest.version}`;
+        this.manifests.set(key, manifest);
+    }
+    /** Get a manifest by service name and version. */
+    getManifest(serviceName, version) {
+        if (version !== undefined) {
+            return this.manifests.get(`${serviceName}/v${version}`);
+        }
+        // Find any version
+        for (const [key, manifest] of this.manifests) {
+            if (key.startsWith(`${serviceName}/`))
+                return manifest;
+        }
+        return undefined;
+    }
+    /** All known manifests. */
+    allManifests() {
+        return [...this.manifests.values()];
+    }
+    /** Register an endpoint lease. */
+    addLease(lease) {
+        const key = `${lease.serviceName}/v${lease.serviceVersion}`;
+        const leases = this.leases.get(key) ?? [];
+        // Update or add
+        const idx = leases.findIndex(l => l.endpointId === lease.endpointId);
+        if (idx >= 0) {
+            leases[idx] = lease;
+        }
+        else {
+            leases.push(lease);
+        }
+        this.leases.set(key, leases);
+    }
+    /** Find ready endpoints for a service. */
+    findEndpoints(serviceName, version) {
+        const results = [];
+        for (const [key, leases] of this.leases) {
+            if (key.startsWith(`${serviceName}/`)) {
+                if (version !== undefined && !key.endsWith(`/v${version}`))
+                    continue;
+                for (const lease of leases) {
+                    if (lease.status === 'ready')
+                        results.push(lease);
+                }
+            }
+        }
+        return results;
+    }
+    /** Number of known services. */
+    get size() {
+        return this.manifests.size;
+    }
+    /**
+     * Resolve all endpoints for a service, returning leases from all known versions.
+     */
+    resolveAll(serviceName) {
+        return this.findEndpoints(serviceName);
+    }
+    /**
+     * Fetch a contract manifest by service name and version.
+     * Returns undefined if not locally known.
+     */
+    fetchContract(serviceName, version) {
+        return this.getManifest(serviceName, version);
+    }
+    /**
+     * Register a change callback invoked whenever new manifests are added.
+     * Returns an unsubscribe function.
+     */
+    onChange(callback) {
+        this._changeCallbacks.push(callback);
+        return () => {
+            this._changeCallbacks = this._changeCallbacks.filter(cb => cb !== callback);
+        };
+    }
+    _changeCallbacks = [];
+    /**
+     * Parse a manifest from a blob collection download.
+     * The collection contains "manifest.json" as its first entry.
+     */
+    static parseManifestFromCollection(entries) {
+        const manifestEntry = entries.find(([name]) => name === 'manifest.json');
+        if (!manifestEntry) {
+            throw new Error('collection does not contain manifest.json');
+        }
+        const json = new TextDecoder().decode(manifestEntry[1]);
+        return manifestFromJson(json);
+    }
+}
+//# sourceMappingURL=client.js.map

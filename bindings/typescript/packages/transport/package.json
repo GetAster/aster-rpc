@@ -1,0 +1,52 @@
+{
+  "name": "@aster-rpc/transport",
+  "version": "0.3.2575",
+  "description": "Iroh P2P transport bindings for Aster RPC (NAPI-RS native addon)",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "package.json",
+    "README.md"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GetAster/aster-rpc.git",
+    "directory": "bindings/typescript/native"
+  },
+  "homepage": "https://github.com/GetAster/aster-rpc",
+  "bugs": {
+    "url": "https://github.com/GetAster/aster-rpc/issues"
+  },
+  "keywords": [
+    "iroh",
+    "p2p",
+    "quic",
+    "rpc",
+    "aster",
+    "napi"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "napi": {
+    "binaryName": "aster-transport",
+    "targets": [
+      "aarch64-apple-darwin",
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-pc-windows-msvc"
+    ]
+  },
+  "optionalDependencies": {
+    "@aster-rpc/transport-darwin-arm64": "0.3.2575",
+    "@aster-rpc/transport-linux-x64-gnu": "0.3.2575",
+    "@aster-rpc/transport-linux-arm64-gnu": "0.3.2575",
+    "@aster-rpc/transport-win32-x64-msvc": "0.3.2575"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^3.6.0"
+  }
+}
